@@ -1,0 +1,14 @@
+[package]
+name = "examples"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["v8"]
+v8 = ["gada/default"]
+quickjs = ["gada/quickjs"]
+
+[dependencies]
+gada = { path = "../gada", default-features = false }
+oxc = "=0.160.0"

@@ -1,8 +1,10 @@
 [package]
 name = "gada-macros"
 version = "0.1.0"
+authors = ["JusufGaa <jusufgaa@gmail.com>"]
 edition = "2024"
 description = "Macros for the gada"
+repository = "https://github.com/hanuman-rs/jsrt"
 license = "Apache-2.0"
 
 [lib]

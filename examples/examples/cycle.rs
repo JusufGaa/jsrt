@@ -1,4 +1,4 @@
-use jsrt::{init, worker, Worker};
+use gada::{init, worker, Worker};
 
 fn main() {
     init!();

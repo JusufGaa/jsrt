@@ -1,7 +1,7 @@
-use jsrt::preprocessor::stage1::Stage1;
-use jsrt::preprocessor::stage2::Stage2;
-use jsrt::preprocessor::stage3::Stage3;
-use jsrt::{init, worker, Worker};
+use gada::preprocessor::stage1::Stage1;
+use gada::preprocessor::stage2::Stage2;
+use gada::preprocessor::stage3::Stage3;
+use gada::{init, worker, Worker};
 
 fn main() {
     init!();

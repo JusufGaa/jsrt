@@ -26,6 +26,7 @@ fn is_fn_item(item: TokenStream) -> bool {
                 "fn" => return true,
                 _ => return false,
             },
+            TokenTree::Punct(_) => return false,
             TokenTree::Literal(_) => i += 1,
             TokenTree::Group(_) => return false,
         }
