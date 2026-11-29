@@ -27,7 +27,7 @@ rustc-ice-*.txt
 # Added by cargo
 
 /target
-/third_party
+/gada/third_party
 Cargo.lock
 
 

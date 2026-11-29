@@ -1,0 +1,9 @@
+[package]
+name = "gada-macros"
+version = "0.1.0"
+edition = "2024"
+description = "Macros for the gada"
+license = "Apache-2.0"
+
+[lib]
+proc-macro = true
