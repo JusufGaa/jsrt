@@ -1,0 +1,31 @@
+[English](README.md) | [简体中文](README_zh.md)
+
+# jsrt
+
+**gada** 的工作区主页 —— 一个 Rust 的统一 JavaScript 运行时抽象：一套 API，可插拔的 V8 / QuickJS / JavaScriptCore 后端。
+
+## 项目目的
+
+在 Rust 中嵌入 JavaScript 引擎通常意味着被某一家引擎的 API 绑死。`gada` 解除了这种耦合：
+
+- **一套 API，多种引擎** —— 只面向统一的 `Worker` 抽象编写代码，通过 Cargo feature 即可在 V8、QuickJS（以及规划中的 JavaScriptCore）之间切换。
+- **工作区结构**
+  - [`gada/`](gada/) —— 主库：运行时 worker、JS 值模型（`js_value`），以及多阶段 JavaScript 预处理器（`preprocessor`），负责作用域分析、代码切分与重组。
+  - [`gada-macros/`](gada-macros/) — 生态配套的过程宏。
+  - [`examples/`](examples/) — 可运行示例（见 [examples/README_zh.md](examples/README_zh.md)）。
+
+```sh
+cargo run -p examples --example hello --no-default-features --features quickjs
+```
+
+## 当前状态
+
+`gada` **尚未发布到 crates.io**，API 仍在演进中。
+
+## 路线图
+
+路线图正在制定中，目标面向 **2027 年**。定稿后会发布在本页，敬请期待。
+
+## 开源许可证
+
+基于 [Apache License 2.0](LICENSE) 开源。
