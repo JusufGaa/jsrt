@@ -1,15 +1,20 @@
 [package]
 name = "gada"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["JusufGaa <jusufgaa@gmail.com>"]
 edition = "2024"
 description = "A unified JavaScript runtime abstraction for Rust — one API, pluggable V8 / QuickJS / JavaScriptCore backends."
+keywords = ["javascript", "v8", "quickjs", "runtime", "embed"]
+categories = ["development-tools", "emulators", "parser-implementations"]
 repository = "https://github.com/hanuman-rs/jsrt"
 license = "Apache-2.0"
 
 [features]
 default = ["dep:v8"]
 quickjs = ["dep:rquickjs"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [dependencies]
 num-bigint = "=0.5.1"

@@ -20,6 +20,7 @@ pub(crate) enum JsInternal {
     /// `ArrayBuffer` / `SharedArrayBuffer`: byte buffer
     ArrayBuffer(Vec<u8>),
     /// Host extension
+    #[allow(dead_code)]
     Opaque(*mut std::ffi::c_void),
 }
 

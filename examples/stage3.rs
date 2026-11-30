@@ -37,7 +37,6 @@ fn main() {
     let stage2 = Stage2::from(stage1);
     println!("{:?}", stage2);
     let stage3 = Stage3::from(stage2);
-    worker.load(stage3);
-    let result = worker.run();
+    let result = worker.eval(stage3);
     println!("Add(1, 2) = {}", result);
 }

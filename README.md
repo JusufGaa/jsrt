@@ -20,7 +20,7 @@ cargo run -p examples --example hello --no-default-features --features quickjs
 
 ## Status
 
-`gada` is **not yet published to crates.io**. APIs are still evolving.
+`gada` is published on [crates.io](https://crates.io/crates/gada), but APIs are still evolving.
 
 ## Roadmap
 

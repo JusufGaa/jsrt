@@ -10,10 +10,11 @@ use rquickjs::{
 use crate::js_value::{JsAtom, JsObject, JsValue};
 use crate::preprocessor::Stage;
 
-use super::global_this::{
-    GlobalThis, GlobalThisSnapshot,
+use crate::global_this::{
+    GlobalThis, OperationLog, OperationPage,
     graph_replay, replay_state, replay_statements, resolve_snapshot_index,
 };
+use super::WorkerInternal;
 use super::Worker;
 
 /// QuickJS (rquickjs) implementation of [`Worker`].
@@ -23,8 +24,8 @@ pub struct QuickJsWorker {
     code: Vec<String>,
     runtime: Runtime,
     context: Context,
-    /// History of snapshots (one per `save`).
-    snapshots: Vec<GlobalThisSnapshot>,
+    /// Operations log: one page (atomic operation) per `save`.
+    snapshots: OperationLog,
     /// Tracked current state of `globalThis`.
     global_this: GlobalThis,
     last_error: Option<String>,
@@ -40,7 +41,7 @@ impl QuickJsWorker {
             code: Vec::new(),
             runtime,
             context,
-            snapshots: Vec::new(),
+            snapshots: OperationLog::new(),
             global_this: GlobalThis::new(),
             last_error: None,
         }
@@ -118,20 +119,20 @@ impl Worker for QuickJsWorker {
             }
         }
 
-        // Diff against the tracked state to build a snapshot of operations.
-        let mut snapshot = GlobalThisSnapshot::new();
+        // Diff against the tracked state to build one page of operations.
+        let mut page = OperationPage::new();
         for (name, value) in &current {
             match self.global_this.get(name) {
-                None => snapshot.insert(name.clone(), *value),
+                None => page.insert(name.clone(), *value),
                 Some(old) if old.to_source() != value.to_source() => {
-                    snapshot.update(name.clone(), *value)
+                    page.update(name.clone(), *value)
                 }
                 _ => {}
             }
         }
         for (name, _) in self.global_this.iter() {
             if !current.contains_key(name) {
-                snapshot.delete(name.clone());
+                page.delete(name.clone());
             }
         }
 
@@ -140,9 +141,26 @@ impl Worker for QuickJsWorker {
             tracked.insert(name, value);
         }
         self.global_this = tracked;
-        self.snapshots.push(snapshot);
+        self.snapshots.push(page);
     }
 
+    fn import(&mut self, module_name: impl AsRef<Path>) -> JsValue {
+        let path = self.resolve_module_path(module_name.as_ref());
+        let code = match std::fs::read_to_string(&path) {
+            Ok(code) => code,
+            Err(_) => return JsValue::NULL,
+        };
+
+        let prev_file_name = self.file_name.take();
+        self.file_name = Some(path.display().to_string());
+        let result = self.eval_code(&code, Some(path.to_string_lossy().as_ref()));
+        self.file_name = prev_file_name;
+
+        result.unwrap_or(JsValue::NULL)
+    }
+}
+
+impl WorkerInternal for QuickJsWorker {
     fn clean(&mut self) {
         let context = Context::full(&self.runtime).expect("failed to create QuickJS context");
         self.context = context;
@@ -163,21 +181,6 @@ impl Worker for QuickJsWorker {
             }
         }
         last
-    }
-
-    fn import(&mut self, module_name: impl AsRef<Path>) -> JsValue {
-        let path = self.resolve_module_path(module_name.as_ref());
-        let code = match std::fs::read_to_string(&path) {
-            Ok(code) => code,
-            Err(_) => return JsValue::NULL,
-        };
-
-        let prev_file_name = self.file_name.take();
-        self.file_name = Some(path.display().to_string());
-        let result = self.eval_code(&code, Some(path.to_string_lossy().as_ref()));
-        self.file_name = prev_file_name;
-
-        result.unwrap_or(JsValue::NULL)
     }
 
     fn write_prelude(&mut self, name: impl AsRef<str>, value: JsValue) {
@@ -245,15 +248,15 @@ impl Worker for QuickJsWorker {
             return state;
         };
 
-        // Fresh context, then replay the history up to the target snapshot.
+        // Fresh context, then replay the log up to the target page.
         self.clean();
-        let code = replay_statements(&self.snapshots, end);
+        let code = replay_statements(self.snapshots.pages(), end);
         if !code.is_empty() {
             self.eval_code(&code, None);
         }
 
-        // History is truncated at the target; later snapshots are dropped.
-        let state = replay_state(&self.snapshots, end);
+        // Log is truncated at the target; later pages are dropped.
+        let state = replay_state(self.snapshots.pages(), end);
         self.snapshots.truncate(end + 1);
 
         let mut tracked = GlobalThis::new();

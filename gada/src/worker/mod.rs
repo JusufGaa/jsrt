@@ -1,21 +1,35 @@
-pub use crate::js_value;
-pub mod global_this;
-
 use std::path::Path;
 
-use self::global_this::GlobalThis;
+use crate::global_this::GlobalThis;
 use crate::js_value::JsValue;
 use crate::preprocessor::Stage;
 
-pub trait Worker {
-    fn save(&mut self);
+/// V8 worker, the default runtime wherever `v8` is a dependency
+/// and the `quickjs` feature is not enabled.
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "android",
+    all(target_os = "windows", target_env = "gnu"),
+    feature = "quickjs"
+)))]
+pub mod v8_worker;
+
+/// QuickJS worker, only compiled when the `quickjs` feature is enabled
+/// and `rquickjs` is a dependency.
+#[cfg(all(feature = "quickjs", not(any(target_os = "macos", target_os = "ios"))))]
+pub mod quickjs_worker;
+
+/// Internal, GlobalThis-calling operations of a worker. Kept crate-private
+/// so it can never be named or implemented outside this crate — [`Worker`]
+/// is the only public facade.
+pub(crate) trait WorkerInternal {
     /// Reset the engine to a brand-new context: all current script
     /// state is discarded (snapshots / tracked state are untouched).
     fn clean(&mut self);
     /// Compiles the stage's code chunks immediately; `run` executes them.
     fn load(&mut self, code: impl Stage);
     fn run(&mut self) -> JsValue;
-    fn import(&mut self, module_name: impl AsRef<Path>) -> JsValue;
 
     fn write_prelude(&mut self, name: impl AsRef<str>, value: JsValue);
     fn replay_prelude(&mut self, name: impl AsRef<str>, source: impl AsRef<str>);
@@ -38,6 +52,13 @@ pub trait Worker {
     /// tracked [`GlobalThis`] state at that position; an out-of-range
     /// index leaves the worker untouched and returns the current state.
     fn snapshot_go(&mut self, index: isize) -> GlobalThis;
+}
+
+/// Public worker facade: saving state, importing modules, restoring
+/// snapshots and evaluating code.
+pub trait Worker: WorkerInternal {
+    fn save(&mut self);
+    fn import(&mut self, module_name: impl AsRef<Path>) -> JsValue;
 
     /// Restore the latest snapshot: jump back with `snapshot_go(-1)`
     /// to pop the history and get the tracked state, then re-inject
@@ -70,58 +91,8 @@ pub trait Worker {
         }
     }
 
-    fn eval(&mut self, code: impl AsRef<str>) -> JsValue {
+    fn eval(&mut self, code: impl Stage) -> JsValue {
         self.load(code);
         self.run()
     }
-}
-
-/// V8 worker, the default runtime wherever `v8` is a dependency
-/// and the `quickjs` feature is not enabled.
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    all(target_os = "windows", target_env = "gnu"),
-    feature = "quickjs"
-)))]
-pub mod v8_worker;
-
-/// QuickJS worker, only compiled when the `quickjs` feature is enabled
-/// and `rquickjs` is a dependency.
-#[cfg(all(feature = "quickjs", not(any(target_os = "macos", target_os = "ios"))))]
-pub mod quickjs_worker;
-
-#[macro_export]
-macro_rules! init {
-    () => {
-        #[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "windows", target_env = "gnu"), feature = "quickjs")))]
-        {
-            let platform = v8::new_default_platform(0, false).make_shared();
-            v8::V8::initialize_platform(platform.clone());
-            v8::V8::initialize();
-        }
-    }
-}
-
-#[macro_export]
-macro_rules! worker {
-    () => {{
-        #[cfg(not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "android",
-            all(target_os = "windows", target_env = "gnu"),
-            feature = "quickjs"
-        )))]
-        {
-            $crate::runtime::v8_worker::V8Worker::new()
-        }
-        // Only when the `quickjs` feature is enabled and `rquickjs` is
-        // available does the QuickJS worker get compiled.
-        #[cfg(all(feature = "quickjs", not(any(target_os = "macos", target_os = "ios"))))]
-        {
-            $crate::runtime::quickjs_worker::QuickJsWorker::new()
-        }
-    }};
 }

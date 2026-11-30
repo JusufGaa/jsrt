@@ -2,44 +2,9 @@ use std::collections::HashMap;
 
 use crate::js_value::{JsClass, JsInternal, JsValue};
 
-pub(crate) enum NodeOperation {
-    Insert(String, JsValue),
-    Delete(String),
-    Update(String, JsValue),
-}
+pub(crate) use log::{NodeOperation, OperationLog, OperationPage};
 
-pub struct GlobalThisSnapshot {
-    operations: Vec<NodeOperation>,
-}
-
-impl GlobalThisSnapshot {
-    pub fn new() -> Self {
-        Self {
-            operations: Vec::new(),
-        }
-    }
-
-    fn push_operation(&mut self, operation: NodeOperation) {
-        self.operations.push(operation);
-    }
-
-    pub fn insert(&mut self, name: String, value: JsValue) {
-        self.push_operation(NodeOperation::Insert(name, value));
-    }
-
-    pub fn delete(&mut self, name: String) {
-        self.push_operation(NodeOperation::Delete(name));
-    }
-
-    pub fn update(&mut self, name: String, value: JsValue) {
-        self.push_operation(NodeOperation::Update(name, value));
-    }
-
-    /// Operations recorded on this snapshot, in order.
-    pub fn operations(&self) -> &[NodeOperation] {
-        &self.operations
-    }
-}
+mod log;
 
 /// The tracked state of `globalThis`: variable name -> value.
 ///
@@ -193,16 +158,16 @@ pub(crate) fn resolve_snapshot_index(len: usize, index: isize) -> Option<usize> 
     }
 }
 
-/// JS statements replaying `snapshots` up to and including `end`
-/// (snapshots are deltas, so everything before `end` is replayed too).
+/// JS statements replaying the log `pages` up to and including `end`
+/// (pages are deltas, so everything before `end` is replayed too).
 /// The object graph is rebuilt through [`graph_replay`], so shared
 /// references and cycles survive the replay; the whole sequence runs
 /// inside one IIFE and shares a single object registry.
-pub(crate) fn replay_statements(snapshots: &[GlobalThisSnapshot], end: usize) -> String {
+pub(crate) fn replay_statements(pages: &[OperationPage], end: usize) -> String {
     let mut serializer = GraphSerializer::new();
     let mut statements = Vec::new();
-    for snapshot in &snapshots[..=end] {
-        for operation in snapshot.operations() {
+    for page in &pages[..=end] {
+        for operation in page.operations() {
             match operation {
                 NodeOperation::Insert(name, value) | NodeOperation::Update(name, value) => {
                     let expr = serializer.visit(*value);
@@ -223,12 +188,12 @@ pub(crate) fn replay_statements(snapshots: &[GlobalThisSnapshot], end: usize) ->
     format!("(function() {{\n{}\n}})();", statements.join("\n"))
 }
 
-/// The tracked state produced by replaying `snapshots` up to and
+/// The tracked state produced by replaying the log `pages` up to and
 /// including `end`, by folding `Insert` / `Update` / `Delete` in order.
-pub(crate) fn replay_state(snapshots: &[GlobalThisSnapshot], end: usize) -> GlobalThis {
+pub(crate) fn replay_state(pages: &[OperationPage], end: usize) -> GlobalThis {
     let mut state = GlobalThis::new();
-    for snapshot in &snapshots[..=end] {
-        for operation in snapshot.operations() {
+    for page in &pages[..=end] {
+        for operation in page.operations() {
             match operation {
                 NodeOperation::Insert(name, value) | NodeOperation::Update(name, value) => {
                     state.insert(name.clone(), *value);

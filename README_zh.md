@@ -20,7 +20,7 @@ cargo run -p examples --example hello --no-default-features --features quickjs
 
 ## 当前状态
 
-`gada` **尚未发布到 crates.io**，API 仍在演进中。
+`gada` 已发布到 [crates.io](https://crates.io/crates/gada)，API 仍在演进中。
 
 ## 路线图
 
