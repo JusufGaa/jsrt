@@ -1,8 +1,10 @@
 [English](README.md) | [简体中文](README_zh.md)
 
-# jsrt
+[![](https://img.shields.io/crates/v/gada?style=flat-square)](https://crates.io/crates/gada)
+[![](https://img.shields.io/docsrs/gada?style=flat-square)](https://docs.rs/gada/)
+[![License](https://img.shields.io/badge/License-Apache%202-green.svg)](https://github.com/hanuman-rs/jsrt/blob/main/LICENSE)
 
-**gada** 的工作区主页 —— 一个 Rust 的统一 JavaScript 运行时抽象：一套 API，可插拔的 V8 / QuickJS / JavaScriptCore 后端。
+**gada** 的工作区主页 —— 一个 Rust 的统一 JavaScript 运行时抽象：一套 API，可插拔的 V8 / QuickJS / JavaScriptCore 后端。用于 [hanuman](https://github.com/hanuman-rs/hanuman) 项目。
 
 ## 项目目的
 

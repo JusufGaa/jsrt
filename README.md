@@ -1,8 +1,10 @@
 [English](README.md) | [简体中文](README_zh.md)
 
-# jsrt
+[![](https://img.shields.io/crates/v/gada?style=flat-square)](https://crates.io/crates/gada)
+[![](https://img.shields.io/docsrs/gada?style=flat-square)](https://docs.rs/gada/)
+[![License](https://img.shields.io/badge/License-Apache%202-green.svg)](https://github.com/hanuman-rs/jsrt/blob/main/LICENSE)
 
-The workspace home of **gada** — a unified JavaScript runtime abstraction for Rust: one API, pluggable V8 / QuickJS / JavaScriptCore backends.
+The workspace home of **gada** — a unified JavaScript runtime abstraction for Rust: one API, pluggable V8 / QuickJS / JavaScriptCore backends. It is used by the [hanuman](https://github.com/hanuman-rs/hanuman) project.
 
 ## Purpose
 

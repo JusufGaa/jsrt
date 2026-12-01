@@ -18,8 +18,10 @@ pub(crate) enum NodeOperation {
 /// recorded together — one page per `Worker::save`.
 pub(crate) struct OperationPage {
     operations: Vec<NodeOperation>,
-    /// Deletions recorded in this page: name -> position in `operations`.
-    deleted: HashMap<String, usize>,
+    /// For each `Delete` / `Update` recorded in this page: name -> steps
+    /// back to the page that wrote the name's previous value. Used by
+    /// `replay_back` to build the inverse operations.
+    backward: HashMap<String, usize>,
     /// Names written by `Insert` / `Update` in this page, in order.
     written: Vec<String>,
 }
@@ -28,7 +30,7 @@ impl OperationPage {
     pub(crate) fn new() -> Self {
         Self {
             operations: Vec::new(),
-            deleted: HashMap::new(),
+            backward: HashMap::new(),
             written: Vec::new(),
         }
     }
@@ -38,7 +40,7 @@ impl OperationPage {
     pub(crate) fn with_capacity(writes: usize, deletes: usize) -> Self {
         Self {
             operations: Vec::with_capacity(writes + deletes),
-            deleted: HashMap::with_capacity(deletes),
+            backward: HashMap::with_capacity(writes + deletes),
             written: Vec::with_capacity(writes),
         }
     }
@@ -56,14 +58,24 @@ impl OperationPage {
 
     pub(crate) fn delete(&mut self, name: impl AsRef<str>, index: usize) {
         let name = name.as_ref().to_string();
-        self.deleted.insert(name.clone(), index);
+        self.backward.insert(name.clone(), index);
         self.push_operation(NodeOperation::Delete(name));
     }
 
     pub(crate) fn update(&mut self, name: impl AsRef<str>, index: usize, value: JsValue) {
         let name = name.as_ref().to_string();
         self.written.push(name.clone());
+        self.backward.insert(name.clone(), index);
         self.push_operation(NodeOperation::Update(name, value));
+    }
+
+    /// 该页内 `name` 最后一次 `Insert` / `Update` 写入的值，即当时
+    /// 该名字的生效值。
+    fn last_written_value(&self, name: &str) -> Option<&JsValue> {
+        self.operations.iter().rev().find_map(|op| match op {
+            NodeOperation::Insert(n, v) | NodeOperation::Update(n, v) if n == name => Some(v),
+            _ => None,
+        })
     }
 
 }
@@ -120,7 +132,11 @@ impl OperationLog {
     #[inline]
     fn backward_written_index(&self, name: &str) -> usize {
         for (steps, page) in self.pages.iter().rev().enumerate() {
-            if page.deleted.contains_key(name) {
+            if page
+                .operations
+                .iter()
+                .any(|op| matches!(op, NodeOperation::Delete(n) if n == name))
+            {
                 return 0;
             }
             if page.written.iter().any(|w| w == name) {
@@ -135,7 +151,7 @@ impl OperationLog {
     /// 分发策略：当总页数超过 100，且 `times` 会使日志回退到当前长度
     /// 的前三分之一甚至更早时，重放成本高于整体清理，返回 `Clean`
     /// 后跟 `replay_to` 的净效果（一组纯 `Insert`）；否则返回
-    /// `replay_back` 的逆序操作。
+    /// `replay_back` 的逆操作。
     ///
     /// 无论走哪条路径，都会实际弹出（截断）末尾 `times` 页；
     /// `replay_to` / `replay_back` 本身不修改日志。
@@ -187,22 +203,49 @@ impl OperationLog {
             .collect()
     }
 
-    /// 倒叙重播 `times` 页：返回最后 `times` 页的操作（页序与页内
-    /// 操作均逆序）。`times` 为 0 时返回空数组；不小于总页数（恰好
-    /// 能清空或更长）时，直接返回 `vec![Clean]`。
-    #[inline]
+    /// 倒叙重播 `times` 页：返回最后 `times` 页的逆操作（页序与页内
+    /// 操作均逆序）—— `Insert` 取逆为 `Delete`；`Delete` / `Update`
+    /// 按记录的步数回溯到先前写入的页，取该名字当时的生效值，取逆为
+    /// `Insert` / `Update` 旧值。`times` 为 0 时返回空数组；不小于
+    /// 总页数（恰好能清空或更长）时，直接返回 `vec![Clean]`。
     fn replay_back(&self, times: usize) -> Vec<NodeOperation> {
         if times == 0 {
             return Vec::new();
         }
-        if times >= self.pages.len() {
+        let len = self.pages.len();
+        if times >= len {
             return vec![NodeOperation::Clean];
         }
-        self.pages
-            .iter()
-            .rev()
-            .take(times)
-            .flat_map(|page| page.operations.iter().rev().cloned())
-            .collect()
+        let mut ops = Vec::new();
+        for position in (len - times)..len {
+            let page = &self.pages[position];
+            for op in page.operations.iter().rev() {
+                match op {
+                    NodeOperation::Insert(name, _) => {
+                        ops.push(NodeOperation::Delete(name.clone()));
+                    }
+                    NodeOperation::Delete(name) => {
+                        let value = self.backward_value(page, position, name);
+                        ops.push(NodeOperation::Insert(name.clone(), *value));
+                    }
+                    NodeOperation::Update(name, _) => {
+                        let value = self.backward_value(page, position, name);
+                        ops.push(NodeOperation::Update(name.clone(), *value));
+                    }
+                    NodeOperation::Clean => {}
+                }
+            }
+        }
+        ops
+    }
+
+    /// 取 `page`（位于第 `position` 页）中针对 `name` 的 `Delete` /
+    /// `Update` 的逆操作所需的原值：按记录时保存的步数回溯到先前
+    /// 写入的页，取该名字当时的生效值。
+    fn backward_value(&self, page: &OperationPage, position: usize, name: &str) -> &JsValue {
+        let index = page.backward[name];
+        self.pages[position - index]
+            .last_written_value(name)
+            .expect("backward index must point to a page writing the name")
     }
 }

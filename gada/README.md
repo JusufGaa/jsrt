@@ -2,6 +2,10 @@
 
 # gada
 
+[![](https://img.shields.io/crates/v/gada?style=flat-square)](https://crates.io/crates/gada)
+[![](https://img.shields.io/docsrs/gada?style=flat-square)](https://docs.rs/gada/)
+[![License](https://img.shields.io/badge/License-Apache%202-green.svg)](https://github.com/hanuman-rs/jsrt/blob/main/LICENSE)
+
 A unified JavaScript runtime abstraction for Rust — one API, pluggable V8 / QuickJS / JavaScriptCore backends.
 
 ## Status
