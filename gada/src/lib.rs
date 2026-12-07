@@ -29,17 +29,17 @@
 //! ## 2. Evaluating code ([`Stage`])
 //!
 //! [`Worker::eval`] accepts anything that implements [`Stage`]. Strings
-//! implement [`Stage`] automatically via a blanket impl, and the
-//! multi-stage preprocessor can split a script into several separately
-//! compiled chunks:
+//! implement [`Stage`] automatically via a blanket impl — that is the
+//! default stage 0, so no preprocessor crate is required:
 //!
 //! ```ignore
 //! let result: gada::js_value::JsValue = worker.eval("1 + 2");
 //! ```
 //!
-//! The preprocessor produces code chunks in stages (`stage1` /
-//! `stage2` / `stage3`); each chunk is compiled independently and
-//! executed in order.
+//! The optional `gada-preprocessor` crate implements [`Stage`] for its
+//! analyses (`stage1` / `stage2` / `stage3`), splitting a script into
+//! several chunks; each chunk is compiled independently and executed in
+//! order.
 //!
 //! ## 3. JavaScript value representation ([`js_value`] module)
 //!
@@ -63,9 +63,10 @@
 //!
 //! ## 5. Other modules
 //!
+//! * [`stage`] — the [`Stage`] trait: raw strings are stage 0;
 //! * [`global_this`] — tracked `globalThis` state and snapshot operations;
 //! * [`macros`] — the `init!` / `worker!` platform-selection macros;
-//! * [`utils`] — indentation and other formatting helpers.
+//! * [`utils`] — internal string formatting helpers.
 //!
 //! # Typical flow
 //!
@@ -82,6 +83,7 @@ pub mod global_this;
 pub mod macros;
 pub mod worker;
 pub use worker::Worker;
-pub mod preprocessor;
+pub mod stage;
+pub use stage::{Stage, StageOperation};
 pub mod js_value;
 pub mod utils;

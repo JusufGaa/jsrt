@@ -9,8 +9,8 @@ use super::function::{FunctionCollector, analyze_purity};
 use super::globals::GlobalCollector;
 use super::FunctionInfo;
 use super::GlobalInfo;
-use crate::preprocessor::stage1::Stage1;
-use crate::preprocessor::Stage;
+use crate::stage1::Stage1;
+use gada::{Stage, StageOperation};
 use crate::utils::Indent;
 
 pub struct Stage2 {
@@ -237,7 +237,7 @@ impl Stage for Stage2 {
         2
     }
 
-    fn get_code(&self) -> impl Iterator<Item = &str> {
+    fn get_operations(&self) -> impl Iterator<Item = StageOperation<'_>> {
         let source = self.program.source_text;
         let functions = self.functions_by_node_id();
         self.program
@@ -246,7 +246,7 @@ impl Stage for Stage2 {
             .filter(move |stmt| !Self::is_uncalled_anonymous_function(stmt, &functions))
             .map(move |stmt| {
                 let span = stmt.span();
-                &source[span.start as usize..span.end as usize]
+                StageOperation::RunCode(&source[span.start as usize..span.end as usize])
             })
     }
 }

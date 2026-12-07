@@ -1,6 +1,8 @@
-use gada::preprocessor::stage1::Stage1;
-use gada::preprocessor::stage2::Stage2;
-use gada::preprocessor::stage3::Stage3;
+use std::convert::TryFrom;
+
+use gada_preprocessor::stage1::Stage1;
+use gada_preprocessor::stage2::Stage2;
+use gada_preprocessor::stage3::Stage3;
 use gada::{init, worker, Worker};
 
 fn main() {

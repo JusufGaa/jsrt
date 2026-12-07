@@ -67,7 +67,8 @@ worker.restore(); // x 被回滚，不存在了
 
 - [x] `worker` —— 统一的 `Worker` 门面，提供 **V8** 和 **QuickJS** 两个后端
 - [x] `js_value` —— QuickJS 风格的 16 字节 tagged 值模型（立即数内联，堆值引用计数）
-- [x] `preprocessor` —— 多阶段 JavaScript 预处理器（作用域分析、代码切分与重组；stage 1–3）
+- [x] `stage` —— 交给 `Worker::eval` 的 `Stage` 契约；字符串即默认的 stage 0
+- [x] `gada-preprocessor`（独立 crate）—— 多阶段 JavaScript 预处理器（作用域分析、代码切分与重组；stage 1–3）
 - [x] `global_this` —— `globalThis` 状态追踪、快照与 `replay_graph` 恢复（保留共享引用与循环引用）
 - [ ] JavaScriptCore 后端 —— 计划中
 - [ ] 稳定 API —— 计划中

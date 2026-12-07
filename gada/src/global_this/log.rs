@@ -50,6 +50,11 @@ impl OperationPage {
         self.operations.push(operation);
     }
 
+    /// The operations recorded in this page, in recording order.
+    pub(crate) fn operations(&self) -> &[NodeOperation] {
+        &self.operations
+    }
+
     pub(crate) fn insert(&mut self, name: impl AsRef<str>, value: JsValue) {
         let name = name.as_ref().to_string();
         self.written.push(name.clone());
@@ -91,6 +96,21 @@ impl OperationLog {
         Self {
             pages: Vec::new(),
         }
+    }
+
+    /// Number of pages currently in the log.
+    pub(crate) fn len(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// The pages recorded so far, oldest first.
+    pub(crate) fn pages(&self) -> &[OperationPage] {
+        &self.pages
+    }
+
+    /// Drop the pages after the first `len`, keeping `[0, len)`.
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.pages.truncate(len);
     }
 
     /// Append a page (one atomic operation) built from the given

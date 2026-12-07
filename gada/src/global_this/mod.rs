@@ -2,7 +2,10 @@ use std::collections::HashMap;
 
 use crate::js_value::{JsClass, JsInternal, JsValue};
 
-pub(crate) use log::{NodeOperation, OperationLog, OperationPage};
+pub(crate) use log::{NodeOperation, OperationPage};
+/// Only the worker backends drive the log; without an engine it is unused.
+#[allow(unused_imports)]
+pub(crate) use log::OperationLog;
 
 mod log;
 
@@ -36,6 +39,11 @@ impl GlobalThis {
 
     pub fn get(&self, name: &str) -> Option<&JsValue> {
         self.values.get(name)
+    }
+
+    /// Whether the binding exists in the tracked state.
+    pub fn has(&self, name: &str) -> bool {
+        self.values.contains_key(name)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &JsValue)> {
@@ -179,6 +187,13 @@ pub(crate) fn replay_statements(pages: &[OperationPage], end: usize) -> String {
                     let key = serde_json::to_string(name).unwrap();
                     statements.push(format!("delete globalThis[{key}];"));
                 }
+                // `Clean` is never stored in a page (only produced by
+                // `OperationLog::restore` as an instruction to the
+                // engine); restart the replay from scratch if it shows up.
+                NodeOperation::Clean => {
+                    statements.clear();
+                    serializer = GraphSerializer::new();
+                }
             }
         }
     }
@@ -199,6 +214,8 @@ pub(crate) fn replay_state(pages: &[OperationPage], end: usize) -> GlobalThis {
                     state.insert(name.clone(), *value);
                 }
                 NodeOperation::Delete(name) => state.delete(name),
+                // See `replay_statements`: `Clean` resets the replayed state.
+                NodeOperation::Clean => state = GlobalThis::new(),
             }
         }
     }

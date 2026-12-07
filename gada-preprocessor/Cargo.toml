@@ -1,0 +1,14 @@
+[package]
+name = "gada-preprocessor"
+version = "0.1.0"
+authors = ["JusufGaa <jusufgaa@gmail.com>"]
+edition = "2018"
+description = "Multi-stage JavaScript source preprocessor: scope mapping, function/purity analysis and code chunking."
+keywords = ["javascript", "ast", "parser", "preprocessor"]
+categories = ["development-tools", "parser-implementations"]
+repository = "https://github.com/hanuman-rs/jsrt"
+license = "Apache-2.0"
+
+[dependencies]
+gada = { path = "../gada", version = "0.1.1", default-features = false }
+oxc = { version = "=0.160.0", features = ["ast_visit"] }

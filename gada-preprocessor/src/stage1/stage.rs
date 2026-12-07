@@ -10,7 +10,7 @@ use oxc::ast_visit::Visit;
 use oxc::parser::Parser;
 use oxc::span::{SourceType, Span};
 
-use crate::preprocessor::Stage;
+use gada::{Stage, StageOperation};
 use crate::utils::Indent;
 
 use super::scope::{ScopeCollector, ScopeInfo, effective_lines, propagate_unanalyzable};
@@ -111,7 +111,7 @@ impl Stage for Stage1 {
         1
     }
 
-    fn get_code(&self) -> impl Iterator<Item = &str> {
+    fn get_operations(&self) -> impl Iterator<Item = StageOperation<'_>> {
         let source = self.program.source_text;
         let comments = &self.program.comments;
         self.scopes[0]
@@ -124,7 +124,7 @@ impl Stage for Stage1 {
                     .collect::<Vec<_>>()
                     .join("\n");
                 let leaked: &'static str = Box::leak(text.into_boxed_str());
-                leaked
+                StageOperation::RunCode(leaked)
             })
     }
 }

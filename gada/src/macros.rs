@@ -1,11 +1,19 @@
 #[macro_export]
 macro_rules! init {
     () => {
-        #[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "windows", target_env = "gnu"), feature = "quickjs")))]
+        #[cfg(all(
+            feature = "v8",
+            not(any(
+                target_os = "macos",
+                target_os = "ios",
+                all(target_os = "windows", target_env = "gnu"),
+                feature = "quickjs"
+            ))
+        ))]
         {
-            let platform = v8::new_default_platform(0, false).make_shared();
-            v8::V8::initialize_platform(platform.clone());
-            v8::V8::initialize();
+            // Expanded in the caller's crate: go through `$crate` so the
+            // caller does not need its own `v8` dependency.
+            $crate::worker::v8_worker::initialize();
         }
     }
 }
@@ -13,13 +21,16 @@ macro_rules! init {
 #[macro_export]
 macro_rules! worker {
     () => {{
-        #[cfg(not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "android",
-            all(target_os = "windows", target_env = "gnu"),
-            feature = "quickjs"
-        )))]
+        #[cfg(all(
+            feature = "v8",
+            not(any(
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "android",
+                all(target_os = "windows", target_env = "gnu"),
+                feature = "quickjs"
+            ))
+        ))]
         {
             $crate::worker::v8_worker::V8Worker::new()
         }

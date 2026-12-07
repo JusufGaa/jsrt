@@ -1,3 +1,4 @@
+use std::convert::TryInto;
 use std::path::{Path, PathBuf};
 use v8::{
     Global, OwnedIsolate, PinScope, Context, UnboundScript,
@@ -6,14 +7,27 @@ use v8::{
 };
 use std::collections::HashMap;
 use crate::js_value::{JsAtom, JsObject, JsValue};
-use crate::preprocessor::Stage;
+use crate::stage::{Stage, StageOperation};
 
 use crate::global_this::{
-    GlobalThis, OperationLog, OperationPage,
+    GlobalThis, NodeOperation, OperationLog,
     graph_replay, replay_state, replay_statements, resolve_snapshot_index,
 };
+use super::base_worker::BaseWorker;
+
+/// Initializes the V8 platform and engine for this process; safe to call
+/// more than once per process (V8 ignores repeated initialization).
+///
+/// Used by the [`init!`](crate::init) macro.
+pub fn initialize() {
+    let platform = v8::new_default_platform(0, false).make_shared();
+    v8::V8::initialize_platform(platform.clone());
+    v8::V8::initialize();
+}
 
 pub struct V8Worker {
+    /// Shared base state, reached through `Deref` / `DerefMut`.
+    base: BaseWorker,
     file_name: Option<String>,
     /// Code chunks compiled at `load` time, run at `run` time.
     code: Vec<Global<UnboundScript>>,
@@ -21,8 +35,6 @@ pub struct V8Worker {
     context: Global<Context>,
     /// Operations log: one page (atomic operation) per `save`.
     snapshots: OperationLog,
-    /// Tracked current state of `globalThis`.
-    global_this: GlobalThis,
     /// Last error message (exception message + stack) produced by a
     /// failed eval.
     last_error: Option<String>,
@@ -52,18 +64,34 @@ impl Default for V8ScriptOrigin {
     }
 }
 
+/// Pseudo-inheritance: `V8Worker` exposes the shared `BaseWorker`
+/// state and methods through deref coercion.
+impl std::ops::Deref for V8Worker {
+    type Target = BaseWorker;
+
+    fn deref(&self) -> &Self::Target {
+        &self.base
+    }
+}
+
+impl std::ops::DerefMut for V8Worker {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.base
+    }
+}
+
 impl V8Worker {
     pub fn new() -> Self {
         let mut isolate = v8::Isolate::new(Default::default());
         let context = Self::new_context(&mut isolate);
 
         V8Worker {
+            base: BaseWorker::new(),
             file_name: None,
             code: Vec::new(),
             isolate,
             context,
             snapshots: OperationLog::new(),
-            global_this: GlobalThis::new(),
             last_error: None,
         }
     }
@@ -181,19 +209,21 @@ impl super::Worker for V8Worker {
         }
 
         // Diff against the tracked state to build one page of operations.
-        let mut page = OperationPage::new();
+        // `OperationLog::save` records the page and fills in the backward
+        // indexes for `Update` / `Delete`.
+        let mut ops = Vec::new();
         for (name, value) in &current {
             match self.global_this.get(name) {
-                None => page.insert(name.clone(), *value),
+                None => ops.push(NodeOperation::Insert(name.clone(), *value)),
                 Some(old) if old.to_source() != value.to_source() => {
-                    page.update(name.clone(), *value)
+                    ops.push(NodeOperation::Update(name.clone(), *value))
                 }
                 _ => {}
             }
         }
         for (name, _) in self.global_this.iter() {
             if !current.contains_key(name) {
-                page.delete(name.clone());
+                ops.push(NodeOperation::Delete(name.clone()));
             }
         }
 
@@ -202,7 +232,7 @@ impl super::Worker for V8Worker {
             tracked.insert(name, value);
         }
         self.global_this = tracked;
-        self.snapshots.push(page);
+        self.snapshots.save(ops.into_iter());
     }
 
     fn import(&mut self, module_name: impl AsRef<Path>) -> JsValue {
@@ -227,18 +257,26 @@ impl super::WorkerInternal for V8Worker {
     }
 
     fn load(&mut self, code: impl Stage) {
-        for chunk in code.get_code() {
-            let (script, error) = self.with_scope(|scope, _| {
-                v8::tc_scope!(let tc, scope);
-                let script = v8::String::new(&tc, chunk)
-                    .and_then(|source| v8::Script::compile(&tc, source, None))
-                    .map(|script| script.get_unbound_script(&tc))
-                    .map(|unbound| Global::new(&tc, unbound));
-                (script, format_tc_exception(&tc))
-            });
-            self.last_error = error.or_else(|| self.last_error.take());
-            if let Some(script) = script {
-                self.code.push(script);
+        for operation in code.get_operations() {
+            match operation {
+                StageOperation::RunCode(chunk) => {
+                    let (script, error) = self.with_scope(|scope, _| {
+                        v8::tc_scope!(let tc, scope);
+                        let script = v8::String::new(&tc, chunk)
+                            .and_then(|source| v8::Script::compile(&tc, source, None))
+                            .map(|script| script.get_unbound_script(&tc))
+                            .map(|unbound| Global::new(&tc, unbound));
+                        (script, format_tc_exception(&tc))
+                    });
+                    self.last_error = error.or_else(|| self.last_error.take());
+                    if let Some(script) = script {
+                        self.code.push(script);
+                    }
+                }
+                // TODO: wire the global-state operations to the snapshot
+                // machinery; ignored for now.
+                StageOperation::UpdateGlobalAll => {}
+                StageOperation::ReplayGlobalAll => {}
             }
         }
     }
@@ -286,7 +324,7 @@ impl super::WorkerInternal for V8Worker {
             let native = js_value_to_v8(scope, value);
             ctx.global(scope).set(scope, key.into(), native).unwrap();
         });
-        self.global_this.insert(name.as_ref().to_string(), value);
+        self.update_global_this(name, value);
     }
 
     fn replay_prelude(&mut self, name: impl AsRef<str>, source: impl AsRef<str>) {
@@ -294,7 +332,7 @@ impl super::WorkerInternal for V8Worker {
         let code = format!("globalThis[{}] = ({});", key, source.as_ref());
         if let Some(value) = self.eval_with_origin(&code, None) {
             if !value.is_undefined() {
-                self.global_this.insert(name.as_ref().to_string(), value);
+                self.update_global_this(name, value);
             }
         }
     }
@@ -320,7 +358,7 @@ impl super::WorkerInternal for V8Worker {
             // Out of range: leave everything untouched, return a copy
             // of the current tracked state.
             let mut state = GlobalThis::new();
-            for (name, value) in self.global_this.iter() {
+            for (name, value) in self.iter_global_this() {
                 state.insert(name.clone(), value.dup_value());
             }
             return state;

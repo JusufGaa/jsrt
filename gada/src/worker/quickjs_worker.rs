@@ -8,17 +8,20 @@ use rquickjs::{
 };
 
 use crate::js_value::{JsAtom, JsObject, JsValue};
-use crate::preprocessor::Stage;
+use crate::stage::{Stage, StageOperation};
 
 use crate::global_this::{
-    GlobalThis, OperationLog, OperationPage,
+    GlobalThis, NodeOperation, OperationLog,
     graph_replay, replay_state, replay_statements, resolve_snapshot_index,
 };
+use super::base_worker::BaseWorker;
 use super::WorkerInternal;
 use super::Worker;
 
 /// QuickJS (rquickjs) implementation of [`Worker`].
 pub struct QuickJsWorker {
+    /// Shared base state, reached through `Deref` / `DerefMut`.
+    base: BaseWorker,
     file_name: Option<String>,
     /// Code chunks taken at `load` time, evaluated at `run` time.
     code: Vec<String>,
@@ -26,9 +29,23 @@ pub struct QuickJsWorker {
     context: Context,
     /// Operations log: one page (atomic operation) per `save`.
     snapshots: OperationLog,
-    /// Tracked current state of `globalThis`.
-    global_this: GlobalThis,
     last_error: Option<String>,
+}
+
+/// Pseudo-inheritance: `QuickJsWorker` exposes the shared `BaseWorker`
+/// state and methods through deref coercion.
+impl std::ops::Deref for QuickJsWorker {
+    type Target = BaseWorker;
+
+    fn deref(&self) -> &Self::Target {
+        &self.base
+    }
+}
+
+impl std::ops::DerefMut for QuickJsWorker {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.base
+    }
 }
 
 impl QuickJsWorker {
@@ -37,12 +54,12 @@ impl QuickJsWorker {
         let context = Context::full(&runtime).expect("failed to create QuickJS context");
 
         QuickJsWorker {
+            base: BaseWorker::new(),
             file_name: None,
             code: Vec::new(),
             runtime,
             context,
             snapshots: OperationLog::new(),
-            global_this: GlobalThis::new(),
             last_error: None,
         }
     }
@@ -120,19 +137,21 @@ impl Worker for QuickJsWorker {
         }
 
         // Diff against the tracked state to build one page of operations.
-        let mut page = OperationPage::new();
+        // `OperationLog::save` records the page and fills in the backward
+        // indexes for `Update` / `Delete`.
+        let mut ops = Vec::new();
         for (name, value) in &current {
             match self.global_this.get(name) {
-                None => page.insert(name.clone(), *value),
+                None => ops.push(NodeOperation::Insert(name.clone(), *value)),
                 Some(old) if old.to_source() != value.to_source() => {
-                    page.update(name.clone(), *value)
+                    ops.push(NodeOperation::Update(name.clone(), *value))
                 }
                 _ => {}
             }
         }
         for (name, _) in self.global_this.iter() {
             if !current.contains_key(name) {
-                page.delete(name.clone());
+                ops.push(NodeOperation::Delete(name.clone()));
             }
         }
 
@@ -141,7 +160,7 @@ impl Worker for QuickJsWorker {
             tracked.insert(name, value);
         }
         self.global_this = tracked;
-        self.snapshots.push(page);
+        self.snapshots.save(ops.into_iter());
     }
 
     fn import(&mut self, module_name: impl AsRef<Path>) -> JsValue {
@@ -167,7 +186,14 @@ impl WorkerInternal for QuickJsWorker {
     }
 
     fn load(&mut self, code: impl Stage) {
-        self.code.extend(code.get_code().map(str::to_string));
+        self.code.extend(code.get_operations().filter_map(|operation| {
+            match operation {
+                StageOperation::RunCode(source) => Some(source.to_string()),
+                // TODO: wire the global-state operations to the snapshot
+                // machinery; ignored for now.
+                StageOperation::UpdateGlobalAll | StageOperation::ReplayGlobalAll => None,
+            }
+        }));
     }
 
     fn run(&mut self) -> JsValue {
@@ -209,7 +235,7 @@ impl WorkerInternal for QuickJsWorker {
             let native = js_value_to_rquickjs(&ctx, value);
             ctx.globals().set(name.as_ref(), native).unwrap();
         });
-        self.global_this.insert(name.as_ref().to_string(), value);
+        self.update_global_this(name, value);
     }
 
     fn replay_prelude(&mut self, name: impl AsRef<str>, source: impl AsRef<str>) {
@@ -217,7 +243,7 @@ impl WorkerInternal for QuickJsWorker {
         let code = format!("globalThis[{}] = ({});", key, source.as_ref());
         if let Some(value) = self.eval_code(&code, None) {
             if !value.is_undefined() {
-                self.global_this.insert(name.as_ref().to_string(), value);
+                self.update_global_this(name, value);
             }
         }
     }
@@ -242,7 +268,7 @@ impl WorkerInternal for QuickJsWorker {
             // Out of range: leave everything untouched, return a copy
             // of the current tracked state.
             let mut state = GlobalThis::new();
-            for (name, value) in self.global_this.iter() {
+            for (name, value) in self.iter_global_this() {
                 state.insert(name.clone(), value.dup_value());
             }
             return state;

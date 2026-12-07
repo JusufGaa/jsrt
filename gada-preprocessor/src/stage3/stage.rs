@@ -1,5 +1,5 @@
-use crate::preprocessor::stage2::Stage2;
-use crate::preprocessor::Stage;
+use crate::stage2::Stage2;
+use gada::{Stage, StageOperation};
 
 /// Stage 3: takes the stage-2 analysis (functions, purity, globals) and
 /// produces the code chunks handed over to the worker.
@@ -25,9 +25,9 @@ impl Stage for Stage3 {
         3
     }
 
-    fn get_code(&self) -> impl Iterator<Item = &str> {
+    fn get_operations(&self) -> impl Iterator<Item = StageOperation<'_>> {
         // TODO(stage3): replace with the actual stage-3 transformation
         // (chunking based on the stage-2 function/purity analysis).
-        self.stage2.get_code()
+        self.stage2.get_operations()
     }
 }

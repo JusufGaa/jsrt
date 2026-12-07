@@ -2,17 +2,24 @@ use std::path::Path;
 
 use crate::global_this::GlobalThis;
 use crate::js_value::JsValue;
-use crate::preprocessor::Stage;
+use crate::Stage;
+
+/// Shared worker base, composed into every engine worker and reached
+/// through `Deref` / `DerefMut`.
+pub(crate) mod base_worker;
 
 /// V8 worker, the default runtime wherever `v8` is a dependency
 /// and the `quickjs` feature is not enabled.
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "android",
-    all(target_os = "windows", target_env = "gnu"),
-    feature = "quickjs"
-)))]
+#[cfg(all(
+    feature = "v8",
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+        all(target_os = "windows", target_env = "gnu"),
+        feature = "quickjs"
+    ))
+))]
 pub mod v8_worker;
 
 /// QuickJS worker, only compiled when the `quickjs` feature is enabled

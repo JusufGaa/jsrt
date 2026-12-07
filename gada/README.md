@@ -67,7 +67,8 @@ worker.restore(); // x is gone again
 
 - [x] `worker` — unified `Worker` facade with **V8** and **QuickJS** backends
 - [x] `js_value` — QuickJS-style 16-byte tagged value model (immediates inline, heap values refcounted)
-- [x] `preprocessor` — multi-stage JavaScript preprocessor (scope analysis, chunk splitting, re-emission; stages 1–3)
+- [x] `stage` — the `Stage` contract handed to `Worker::eval`; plain strings are the default stage 0
+- [x] `gada-preprocessor` (separate crate) — multi-stage JavaScript preprocessor (scope analysis, chunk splitting, re-emission; stages 1–3)
 - [x] `global_this` — tracked `globalThis` state, snapshots and `replay_graph` restore (preserves shared references and cycles)
 - [ ] JavaScriptCore backend — planned
 - [ ] Stable API — planned

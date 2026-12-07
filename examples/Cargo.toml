@@ -31,4 +31,5 @@ path = "stage3.rs"
 
 [dependencies]
 gada = { path = "../gada", default-features = false }
+gada-preprocessor = { path = "../gada-preprocessor" }
 oxc = "=0.160.0"
