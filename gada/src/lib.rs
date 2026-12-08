@@ -51,13 +51,14 @@
 //!
 //! ## 4. State snapshots and restore
 //!
-//! The Worker keeps a history of `globalThis` snapshots:
+//! The Worker keeps a stack of `globalThis` snapshots. Each snapshot holds
+//! a self-contained JS replay script produced by `graph_replay`, so shared
+//! references and cycles survive the rebuild:
 //!
-//! * [`Worker::save`] — take a snapshot of the current script state;
-//! * [`Worker::restore`] — roll back to the latest snapshot: a fresh
-//!   context is built, literals are injected via `write_prelude`, and
-//!   objects/symbols are replayed as one batch through `replay_graph`,
-//!   preserving shared references and cycles;
+//! * [`Worker::save`] — serialize the current script state into a snapshot
+//!   and push it onto the stack;
+//! * [`Worker::restore`] — roll back to the latest snapshot: a fresh context
+//!   is built and the snapshot's replay script is evaluated once;
 //! * `snapshot_go`, below the `Worker` facade, supports jumping to any
 //!   point in history by index (including negative indices).
 //!

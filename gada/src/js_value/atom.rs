@@ -105,6 +105,12 @@ impl JsAtom {
         })
     }
 
+    /// Interning order. Used by `Display` to give object properties a
+    /// stable, insertion-like order instead of `HashMap`'s random order.
+    pub(crate) fn id(&self) -> u32 {
+        self.0
+    }
+
     /// Symbol when this is a symbol key, `None` for string keys.
     pub fn as_symbol(&self) -> Option<&'static JsSymbol> {
         ATOM_TABLE.with(|t| {

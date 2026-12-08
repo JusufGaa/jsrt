@@ -1,15 +1,13 @@
+use std::collections::HashMap;
 use std::path::Path;
 
-use crate::global_this::GlobalThis;
+use crate::global_this::{graph_replay, GlobalThis, Snapshot};
 use crate::js_value::JsValue;
+use crate::stage::StageOperation;
 use crate::Stage;
 
-/// Shared worker base, composed into every engine worker and reached
-/// through `Deref` / `DerefMut`.
 pub(crate) mod base_worker;
 
-/// V8 worker, the default runtime wherever `v8` is a dependency
-/// and the `quickjs` feature is not enabled.
 #[cfg(all(
     feature = "v8",
     not(any(
@@ -22,84 +20,179 @@ pub(crate) mod base_worker;
 ))]
 pub mod v8_worker;
 
-/// QuickJS worker, only compiled when the `quickjs` feature is enabled
-/// and `rquickjs` is a dependency.
 #[cfg(all(feature = "quickjs", not(any(target_os = "macos", target_os = "ios"))))]
 pub mod quickjs_worker;
 
-/// Internal, GlobalThis-calling operations of a worker. Kept crate-private
-/// so it can never be named or implemented outside this crate — [`Worker`]
-/// is the only public facade.
-pub(crate) trait WorkerInternal {
-    /// Reset the engine to a brand-new context: all current script
-    /// state is discarded (snapshots / tracked state are untouched).
+/// A stage operation after `load` has prepared its code chunk.
+pub(crate) enum LoadedOperation<C> {
+    RunCode(C),
+    UpdateGlobal(Vec<String>),
+    UpdateGlobalAll,
+    ReplayGlobalAll,
+}
+
+/// Engine-specific hooks behind the public [`Worker`] facade.
+pub(crate) trait WorkerInternal:
+    std::ops::Deref<Target = base_worker::BaseWorker> + std::ops::DerefMut
+{
+    /// A prepared code chunk, e.g. compiled V8 script or raw QuickJS source.
+    type Code;
+
     fn clean(&mut self);
-    /// Compiles the stage's code chunks immediately; `run` executes them.
-    fn load(&mut self, code: impl Stage);
-    fn run(&mut self) -> JsValue;
-
+    fn prepare_code(&mut self, source: &str) -> Option<Self::Code>;
+    fn code_mut(&mut self) -> &mut Vec<LoadedOperation<Self::Code>>;
+    fn eval_loaded(&mut self, chunk: &Self::Code) -> Option<JsValue>;
+    fn eval_source(&mut self, code: &str, filename: Option<&str>) -> Option<JsValue>;
+    #[allow(dead_code)]
     fn write_prelude(&mut self, name: impl AsRef<str>, value: JsValue);
-    fn replay_prelude(&mut self, name: impl AsRef<str>, source: impl AsRef<str>);
-
-    /// Replays a batch of values into the context as one object graph,
-    /// preserving shared references and cycles. Must bypass the pending
-    /// `load` cache and evaluate immediately.
-    fn replay_graph(&mut self, entries: &[(String, JsValue)]);
-
-    /// Reads the value bound to `name` on `globalThis` from the
-    /// underlying context. Returns [`JsValue::UNDEFINED`] when the
-    /// binding does not exist.
     fn read_global(&mut self, name: impl AsRef<str>) -> JsValue;
+    fn global_bindings(&mut self) -> Vec<(String, JsValue)>;
 
-    /// Snapshot go: jump to the snapshot at `index` by replaying the
-    /// history up to that point (history is truncated at the target).
-    ///
+    fn load(&mut self, code: impl Stage) {
+        for operation in code.get_operations() {
+            let loaded = match operation {
+                StageOperation::RunCode(source) => self
+                    .prepare_code(source)
+                    .map(LoadedOperation::RunCode),
+                StageOperation::UpdateGlobal(names) => Some(LoadedOperation::UpdateGlobal(names)),
+                StageOperation::UpdateGlobalAll => Some(LoadedOperation::UpdateGlobalAll),
+                StageOperation::ReplayGlobalAll => Some(LoadedOperation::ReplayGlobalAll),
+            };
+            if let Some(loaded) = loaded {
+                self.code_mut().push(loaded);
+            }
+        }
+    }
+
+    fn run(&mut self) -> JsValue {
+        let operations = std::mem::take(self.code_mut());
+        let mut last = JsValue::NULL;
+        for operation in operations {
+            match operation {
+                LoadedOperation::RunCode(chunk) => match self.eval_loaded(&chunk) {
+                    Some(value) => last = value,
+                    // A runtime error stops the remaining operations.
+                    None => break,
+                },
+                LoadedOperation::UpdateGlobal(names) => self.update_global_names(&names),
+                LoadedOperation::UpdateGlobalAll => self.update_global_all(),
+                LoadedOperation::ReplayGlobalAll => self.replay_global_all(),
+            }
+        }
+        last
+    }
+
+    fn replay_prelude(&mut self, name: impl AsRef<str>, source: impl AsRef<str>) {
+        let key = serde_json::to_string(name.as_ref()).unwrap();
+        let code = format!("globalThis[{}] = ({});", key, source.as_ref());
+        if let Some(value) = self.eval_source(&code, None) {
+            if !value.is_undefined() {
+                self.update_global_this(name, value);
+            }
+        }
+    }
+
+    fn update_global_names(&mut self, names: &[String]) {
+        for name in names {
+            let value = self.read_global(name.as_str());
+            self.update_global_this(name.as_str(), value);
+        }
+    }
+
+    fn update_global_all(&mut self) {
+        for (name, value) in self.global_bindings() {
+            self.update_global_this(name, value);
+        }
+    }
+
+    fn replay_global_all(&mut self) {
+        let entries: Vec<(String, JsValue)> = self
+            .iter_global_this()
+            .map(|(name, value)| (name.clone(), *value))
+            .collect();
+        for (name, value) in entries {
+            self.replay_prelude(name, value.to_source());
+        }
+    }
+
+    /// Jump to the snapshot at `index` and truncate the stack there.
     /// Positive `index` counts from the front, negative counts back from
-    /// the end (`snapshots.len() + index`, Python-style). Returns the
-    /// tracked [`GlobalThis`] state at that position; an out-of-range
-    /// index leaves the worker untouched and returns the current state.
-    fn snapshot_go(&mut self, index: isize) -> GlobalThis;
+    /// the end. Out-of-range leaves the worker untouched and returns the
+    /// current state.
+    fn snapshot_go(&mut self, index: isize) -> GlobalThis {
+        let Some(end) = self.snapshots.resolve_index(index) else {
+            return self.current_state();
+        };
+        let Some(snapshot) = self.snapshots.get(end) else {
+            return self.current_state();
+        };
+        // Clone out before `clean()` needs `&mut self`.
+        let code = snapshot.code().to_owned();
+        let state = snapshot.state().clone();
+
+        self.clean();
+        if !code.is_empty() {
+            self.eval_source(&code, None);
+        }
+        self.snapshots.truncate(end + 1);
+        self.global_this = state
+            .iter()
+            .map(|(name, value)| (name.clone(), value.dup_value()))
+            .collect();
+        state
+    }
+
+    /// A detached copy of the currently tracked `globalThis`.
+    fn current_state(&self) -> GlobalThis {
+        self.iter_global_this()
+            .map(|(name, value)| (name.clone(), value.dup_value()))
+            .collect()
+    }
 }
 
 /// Public worker facade: saving state, importing modules, restoring
 /// snapshots and evaluating code.
 pub trait Worker: WorkerInternal {
-    fn save(&mut self);
-    fn import(&mut self, module_name: impl AsRef<Path>) -> JsValue;
-
-    /// Restore the latest snapshot: jump back with `snapshot_go(-1)`
-    /// to pop the history and get the tracked state, then re-inject
-    /// it into a fresh context: literals (undefined / null / booleans /
-    /// numbers / strings / bigint) go through `write_prelude` — each
-    /// worker degrades to an internal `replay_prelude` when a value
-    /// cannot be set directly in a lossless way (NaN / ±Infinity on
-    /// both engines; bigint on QuickJS) — everything else (objects,
-    /// symbols) through `replay_graph` as one batch, so shared
-    /// references and cycles survive the restore.
-    fn restore(&mut self) {
-        let state = self.snapshot_go(-1);
-        self.clean();
-        let mut graph = Vec::new();
-        for (name, value) in state.iter() {
-            if value.is_number()
-                || value.is_string()
-                || value.is_boolean()
-                || value.is_null()
-                || value.is_undefined()
-                || value.is_bigint()
-            {
-                self.write_prelude(name, *value);
-            } else {
-                graph.push((name.clone(), *value));
-            }
-        }
-        if !graph.is_empty() {
-            self.replay_graph(&graph);
-        }
+    fn save(&mut self) {
+        let current: HashMap<String, JsValue> = self.global_bindings().into_iter().collect();
+        self.global_this = current.into_iter().collect();
+        let entries: Vec<(String, JsValue)> = self
+            .global_this
+            .iter()
+            .map(|(name, value)| (name.clone(), *value))
+            .collect();
+        let state = self.global_this.clone();
+        self.snapshots.push(Snapshot::new(graph_replay(&entries), state));
     }
 
+    fn import(&mut self, module_name: impl AsRef<Path>) -> JsValue {
+        let path = self.resolve_module_path(module_name.as_ref());
+        let Ok(code) = std::fs::read_to_string(&path) else {
+            return JsValue::NULL;
+        };
+        self.eval_source(&code, Some(path.to_string_lossy().as_ref()))
+            .unwrap_or(JsValue::NULL)
+    }
+
+    /// Restore the latest snapshot. `snapshot_go(-1)` already rebuilds the
+    /// engine state from the snapshot's replay code, so no reinjection is
+    /// needed here.
+    fn restore(&mut self) {
+        self.snapshot_go(-1);
+    }
+
+    /// Evaluate a stage, surfacing `__return` from the completion value.
     fn eval(&mut self, code: impl Stage) -> JsValue {
         self.load(code);
-        self.run()
+        let completion = self.run();
+        completion
+            .as_object()
+            .and_then(|object| {
+                object
+                    .props()
+                    .iter()
+                    .find(|(key, _)| key.as_str() == Some("__return"))
+            })
+            .map_or(completion, |(_, value)| *value)
     }
 }

@@ -3,7 +3,9 @@
 //! Engine workers hold a `base: BaseWorker` field and reach its data and
 //! methods through `Deref` / `DerefMut`, emulating inheritance.
 
-use crate::global_this::{GlobalThis, NodeOperation};
+use std::path::{Path, PathBuf};
+
+use crate::global_this::{GlobalThis, SnapshotStack};
 use crate::js_value::JsValue;
 
 /// State and methods shared by all worker backends.
@@ -15,49 +17,45 @@ use crate::js_value::JsValue;
 /// Fields and methods move here as they are deduplicated across the
 /// V8 and QuickJS workers.
 pub struct BaseWorker {
-    /// Tracked current state of `globalThis`.
     pub(crate) global_this: GlobalThis,
-    /// Operations recorded since the last `save`; they are flushed
-    /// into the next page when the worker saves.
-    pending: Vec<NodeOperation>,
+    pub(crate) file_name: Option<String>,
+    pub(crate) last_error: Option<String>,
+    pub(crate) snapshots: SnapshotStack,
 }
 
 impl BaseWorker {
     pub(crate) fn new() -> Self {
         Self {
             global_this: GlobalThis::new(),
-            pending: Vec::new(),
+            file_name: None,
+            last_error: None,
+            snapshots: SnapshotStack::new(),
         }
     }
 
-    /// Update one binding in the tracked `globalThis` state: if the
-    /// binding already exists this is an `Update`, otherwise an
-    /// `Insert`. Either way the operation is recorded in `pending` for
-    /// the next save.
+    /// Resolve a module path relative to the current script's directory.
+    pub(crate) fn resolve_module_path(&self, module_name: &Path) -> PathBuf {
+        if module_name.is_absolute() {
+            return module_name.to_path_buf();
+        }
+        self.file_name
+            .as_ref()
+            .and_then(|f| Path::new(f).parent())
+            .map_or_else(PathBuf::new, |p| p.join(module_name))
+    }
+
+    /// Update one binding in the tracked `globalThis` state.
     pub(crate) fn update_global_this(&mut self, name: impl AsRef<str>, value: JsValue) {
-        let name = name.as_ref().to_string();
-        let operation = if self.global_this.has(&name) {
-            NodeOperation::Update(name.clone(), value)
-        } else {
-            NodeOperation::Insert(name.clone(), value)
-        };
-        self.pending.push(operation);
-        self.global_this.insert(name, value);
+        self.global_this.insert(name.as_ref().to_string(), value);
     }
 
-    /// Remove one binding from the tracked `globalThis` state; the
-    /// `Delete` operation is recorded in `pending` for the next save.
+    /// Remove one binding from the tracked `globalThis` state.
     pub(crate) fn delete_global_this(&mut self, name: impl AsRef<str>) {
-        let name = name.as_ref().to_string();
-        self.pending.push(NodeOperation::Delete(name.clone()));
-        self.global_this.delete(&name);
+        self.global_this.delete(name.as_ref());
     }
 
-    /// Remove all bindings from the tracked `globalThis` state; the
-    /// `pending` list is reset to exactly one `Clean` operation —
-    /// everything recorded before is moot once the state is wiped.
+    /// Wipe the tracked `globalThis` state.
     pub(crate) fn clear_global_this(&mut self) {
-        self.pending = vec![NodeOperation::Clean];
         self.global_this = GlobalThis::new();
     }
 

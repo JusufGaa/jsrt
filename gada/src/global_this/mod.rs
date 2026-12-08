@@ -2,10 +2,7 @@ use std::collections::HashMap;
 
 use crate::js_value::{JsClass, JsInternal, JsValue};
 
-pub(crate) use log::{NodeOperation, OperationPage};
-/// Only the worker backends drive the log; without an engine it is unused.
-#[allow(unused_imports)]
-pub(crate) use log::OperationLog;
+pub(crate) use log::{Snapshot, SnapshotStack};
 
 mod log;
 
@@ -18,6 +15,7 @@ mod log;
 /// on drop) so the state can be freed.
 // GlobalThis/snapshot 目前按既有设计不释放持有的 JsValue（泄漏而非悬垂），
 // 长期运行的 save/restore 循环会累积内存，这是历史设计，本次未动。
+#[derive(Clone, Default)]
 pub struct GlobalThis {
     values: HashMap<String, JsValue>,
 }
@@ -48,6 +46,14 @@ impl GlobalThis {
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &JsValue)> {
         self.values.iter()
+    }
+}
+
+impl std::iter::FromIterator<(String, JsValue)> for GlobalThis {
+    fn from_iter<I: IntoIterator<Item = (String, JsValue)>>(iter: I) -> Self {
+        Self {
+            values: iter.into_iter().collect(),
+        }
     }
 }
 
@@ -149,75 +155,4 @@ pub(crate) fn graph_replay(entries: &[(String, JsValue)]) -> String {
     }
     // Wrap in an IIFE so the helper variables stay out of `globalThis`.
     format!("(function() {{\n{}\n}})();", body.join("\n"))
-}
-
-/// Resolve a `snapshot_go` index against a history of `len` snapshots.
-///
-/// Positive indices count from the front, negative indices count back
-/// from the end (`len + index`, Python-style). Returns `None` when the
-/// resolved position is out of range.
-pub(crate) fn resolve_snapshot_index(len: usize, index: isize) -> Option<usize> {
-    let len = len as isize;
-    let resolved = if index < 0 { len + index } else { index };
-    if resolved < 0 || resolved >= len {
-        None
-    } else {
-        Some(resolved as usize)
-    }
-}
-
-/// JS statements replaying the log `pages` up to and including `end`
-/// (pages are deltas, so everything before `end` is replayed too).
-/// The object graph is rebuilt through [`graph_replay`], so shared
-/// references and cycles survive the replay; the whole sequence runs
-/// inside one IIFE and shares a single object registry.
-pub(crate) fn replay_statements(pages: &[OperationPage], end: usize) -> String {
-    let mut serializer = GraphSerializer::new();
-    let mut statements = Vec::new();
-    for page in &pages[..=end] {
-        for operation in page.operations() {
-            match operation {
-                NodeOperation::Insert(name, value) | NodeOperation::Update(name, value) => {
-                    let expr = serializer.visit(*value);
-                    serializer.flush(&mut statements);
-                    let key = serde_json::to_string(name).unwrap();
-                    statements.push(format!("globalThis[{key}] = {expr};"));
-                }
-                NodeOperation::Delete(name) => {
-                    let key = serde_json::to_string(name).unwrap();
-                    statements.push(format!("delete globalThis[{key}];"));
-                }
-                // `Clean` is never stored in a page (only produced by
-                // `OperationLog::restore` as an instruction to the
-                // engine); restart the replay from scratch if it shows up.
-                NodeOperation::Clean => {
-                    statements.clear();
-                    serializer = GraphSerializer::new();
-                }
-            }
-        }
-    }
-    if statements.is_empty() {
-        return String::new();
-    }
-    format!("(function() {{\n{}\n}})();", statements.join("\n"))
-}
-
-/// The tracked state produced by replaying the log `pages` up to and
-/// including `end`, by folding `Insert` / `Update` / `Delete` in order.
-pub(crate) fn replay_state(pages: &[OperationPage], end: usize) -> GlobalThis {
-    let mut state = GlobalThis::new();
-    for page in &pages[..=end] {
-        for operation in page.operations() {
-            match operation {
-                NodeOperation::Insert(name, value) | NodeOperation::Update(name, value) => {
-                    state.insert(name.clone(), *value);
-                }
-                NodeOperation::Delete(name) => state.delete(name),
-                // See `replay_statements`: `Clean` resets the replayed state.
-                NodeOperation::Clean => state = GlobalThis::new(),
-            }
-        }
-    }
-    state
 }

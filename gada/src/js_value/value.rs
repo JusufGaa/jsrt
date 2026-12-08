@@ -377,52 +377,179 @@ impl JsValue {
     }
 }
 
-impl fmt::Display for JsValue {
-    /// JS-like stringification (same rules as `String(v)`).
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.tag() {
-            JsTag::Int => write!(f, "{}", unsafe { self.u.int32 }),
-            JsTag::Bool => f.write_str(if unsafe { self.u.int32 } != 0 { "true" } else { "false" }),
-            JsTag::Null => f.write_str("null"),
-            JsTag::Undefined | JsTag::Uninitialized => f.write_str("undefined"),
+/// Node-like inspection of a [`JsValue`] graph.
+///
+/// Object identity is tracked with `stack` (the current ancestor chain)
+/// and `circular_numbers` (one number per cyclic object, assigned on first
+/// detection). A repeated object in a sibling position is printed in full,
+/// like Node; only real ancestor references become `[Circular *N]`.
+struct JsInspector {
+    stack: Vec<usize>,
+    circular_refs: Vec<usize>,
+    circular_numbers: HashMap<usize, usize>,
+}
+
+impl JsInspector {
+    fn new() -> Self {
+        Self {
+            stack: Vec::new(),
+            circular_refs: Vec::new(),
+            circular_numbers: HashMap::new(),
+        }
+    }
+
+    fn inspect(&mut self, value: &JsValue, nested: bool) -> String {
+        match value.tag() {
+            JsTag::Int => value.as_i32().unwrap_or(0).to_string(),
+            JsTag::Bool => (unsafe { value.u.int32 } != 0).to_string(),
+            JsTag::Null => "null".to_string(),
+            JsTag::Undefined | JsTag::Uninitialized => "undefined".to_string(),
             JsTag::Float64 => {
-                let n = unsafe { self.u.float64 };
+                let n = unsafe { value.u.float64 };
                 if n.is_nan() {
-                    f.write_str("NaN")
+                    "NaN".to_string()
                 } else if n.is_infinite() {
-                    f.write_str(if n > 0.0 { "Infinity" } else { "-Infinity" })
+                    if n > 0.0 { "Infinity" } else { "-Infinity" }.to_string()
                 } else {
-                    write!(f, "{}", n)
+                    n.to_string()
                 }
             }
-            JsTag::String => f.write_str(self.as_string().unwrap_or("")),
-            JsTag::BigInt => write!(f, "{}", self.as_bigint().map_or_else(String::new, |b| b.to_string())),
-            // Matches `String(sym)`; note that *implicit* conversion of a
-            // symbol (e.g. `"" + sym`) must throw TypeError instead.
-            JsTag::Symbol => match self.as_symbol().and_then(JsSymbol::description) {
-                Some(desc) => write!(f, "Symbol({})", desc),
-                None => f.write_str("Symbol()"),
-            },
-            JsTag::Object => match self.as_object() {
-                Some(obj) if obj.is_array() => {
-                    f.write_str("[")?;
-                    for (i, item) in obj.elements().iter().enumerate() {
-                        if i > 0 {
-                            f.write_str(",")?;
-                        }
-                        // `Array.prototype.join` prints null/undefined as empty.
-                        match item.tag() {
-                            JsTag::Null | JsTag::Undefined | JsTag::Uninitialized => {}
-                            _ => fmt::Display::fmt(item, f)?,
-                        }
-                    }
-                    f.write_str("]")
+            JsTag::String => {
+                let s = value.as_string().unwrap_or("");
+                if nested {
+                    crate::utils::format_string(s, None)
+                } else {
+                    s.to_string()
                 }
-                _ => f.write_str("[object Object]"),
+            }
+            JsTag::BigInt => {
+                let s = value
+                    .as_bigint()
+                    .map_or_else(String::new, |b| b.to_string());
+                if nested {
+                    format!("{}n", s)
+                } else {
+                    s
+                }
+            }
+            // Matches `String(sym)`; implicit conversion must still throw.
+            JsTag::Symbol => match value.as_symbol().and_then(JsSymbol::description) {
+                Some(desc) => format!("Symbol({})", desc),
+                None => "Symbol()".to_string(),
             },
-            JsTag::Exception => f.write_str("[exception]"),
-            _ => f.write_str("<unsupported tag>"),
+            JsTag::Object => self.inspect_object(value),
+            JsTag::Exception => "[exception]".to_string(),
+            _ => "<unsupported tag>".to_string(),
         }
+    }
+
+    fn inspect_object(&mut self, value: &JsValue) -> String {
+        let id = match value.object_id() {
+            Some(id) => id,
+            None => return "{}".to_string(),
+        };
+
+        if self.stack.contains(&id) {
+            let number = if let Some(&n) = self.circular_numbers.get(&id) {
+                n
+            } else {
+                let n = self.circular_numbers.len() + 1;
+                self.circular_numbers.insert(id, n);
+                n
+            };
+            self.circular_refs.push(id);
+            return format!("[Circular *{}]", number);
+        }
+
+        self.stack.push(id);
+        let refs_start = self.circular_refs.len();
+        let body = self.inspect_object_body(value);
+        self.stack.pop();
+
+        if self.circular_refs[refs_start..].contains(&id) {
+            format!("<ref *{}> {}", self.circular_numbers[&id], body)
+        } else {
+            body
+        }
+    }
+
+    fn inspect_object_body(&mut self, value: &JsValue) -> String {
+        let obj = value.as_object().unwrap();
+        match obj.class() {
+            JsClass::Array => {
+                let body = obj
+                    .elements()
+                    .iter()
+                    .map(|item| self.inspect(item, true))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if body.is_empty() {
+                    "[]".to_string()
+                } else {
+                    format!("[ {} ]", body)
+                }
+            }
+            JsClass::Object | JsClass::Error => {
+                let mut props: Vec<_> = obj.props().iter().collect();
+                props.sort_by_key(|(key, _)| key.id());
+                let body = props
+                    .into_iter()
+                    .map(|(key, value)| {
+                        format!("{}: {}", format_key(key), self.inspect(value, true))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                brace_body(body)
+            }
+            _ => match obj.internal() {
+                Some(internal) => {
+                    let inspector = &mut *self;
+                    internal.inspect(|value| inspector.inspect(value, true))
+                }
+                None => "{}".to_string(),
+            },
+        }
+    }
+}
+
+/// Node quotes object keys that are not identifier names.
+fn format_key(atom: &JsAtom) -> String {
+    if let Some(key) = atom.as_str() {
+        if is_identifier_name(key) {
+            key.to_string()
+        } else {
+            crate::utils::format_string(key, None)
+        }
+    } else if let Some(sym) = atom.as_symbol() {
+        format!("[Symbol({})]", sym.description().unwrap_or(""))
+    } else {
+        "?".to_string()
+    }
+}
+
+fn is_identifier_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c == '_' || c == '$' || c.is_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|c| c == '_' || c == '$' || c.is_alphanumeric())
+}
+
+fn brace_body(body: String) -> String {
+    if body.is_empty() {
+        "{}".to_string()
+    } else {
+        format!("{{ {} }}", body)
+    }
+}
+
+impl fmt::Display for JsValue {
+    /// Node-like inspection for objects, `String(v)`-style rendering for
+    /// primitives at the top level (so `println!("{}", value)` stays
+    /// convenient for scalar results).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&JsInspector::new().inspect(self, false))
     }
 }
 
@@ -434,12 +561,7 @@ impl fmt::Debug for JsValue {
                 "String({})",
                 crate::utils::format_string(self.as_string().unwrap_or(""), '"')
             ),
-            JsTag::Object => match self.as_object() {
-                Some(obj) if obj.is_array() => {
-                    f.debug_list().entries(obj.elements().iter()).finish()
-                }
-                _ => f.write_str(&self.to_string()),
-            },
+            JsTag::Object => f.write_str(&JsInspector::new().inspect(self, true)),
             JsTag::Symbol => write!(
                 f,
                 "Symbol({})",
@@ -466,5 +588,68 @@ impl From<HashMap<String, JsValue>> for JsValue {
                 .collect(),
         );
         JsValue::from_object(obj)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_object_uses_node_style() {
+        let key = JsAtom::from_str("display_node_style_b_unique");
+        let mut obj = JsObject::new();
+        obj.props_mut().insert(key, JsValue::from_i32(3));
+        assert_eq!(
+            JsValue::from_object(obj).to_string(),
+            "{ display_node_style_b_unique: 3 }"
+        );
+    }
+
+    #[test]
+    fn display_object_quotes_nested_strings() {
+        let key = JsAtom::from_str("display_node_style_s_unique");
+        let mut obj = JsObject::new();
+        obj.props_mut().insert(key, JsValue::from_string("x"));
+        assert_eq!(
+            JsValue::from_object(obj).to_string(),
+            "{ display_node_style_s_unique: 'x' }"
+        );
+    }
+
+    #[test]
+    fn display_object_cycle_matches_node_style() {
+        let self_key = JsAtom::from_str("display_cycle_self_unique");
+        let b_key = JsAtom::from_str("display_cycle_b_unique");
+        let value = JsValue::from_object(JsObject::new());
+        unsafe {
+            let obj = value.as_object_mut().unwrap();
+            obj.props_mut().insert(self_key, value.dup_value());
+            obj.props_mut().insert(b_key, JsValue::from_i32(3));
+        }
+        assert_eq!(
+            value.to_string(),
+            "<ref *1> { display_cycle_self_unique: [Circular *1], display_cycle_b_unique: 3 }"
+        );
+    }
+
+    #[test]
+    fn display_array_cycle_matches_node_style() {
+        let value = JsValue::from_array(Vec::new());
+        unsafe {
+            value
+                .as_object_mut()
+                .unwrap()
+                .elements_mut()
+                .push(value.dup_value());
+        }
+        assert_eq!(value.to_string(), "<ref *1> [ [Circular *1] ]");
+    }
+
+    #[test]
+    fn display_shared_reference_is_not_circular() {
+        let shared = JsValue::from_object(JsObject::new());
+        let array = JsValue::from_array(vec![shared.dup_value(), shared.dup_value()]);
+        assert_eq!(array.to_string(), "[ {}, {} ]");
     }
 }
